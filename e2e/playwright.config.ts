@@ -2,7 +2,8 @@ import path from 'path';
 import { defineConfig, devices } from '@playwright/test';
 
 const ROOT = path.join(__dirname, '..');
-const PORT = 8081;
+// E2E_PORT lets a second checkout run the suite against its own dev server.
+const PORT = Number(process.env.E2E_PORT) || 8081;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 /**
@@ -74,7 +75,9 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: 'pnpm exec vite examples/e2e --host 127.0.0.1',
+    // --strictPort fails the run if the port is taken, rather than serving on another one while
+    // the tests load whatever already answers on this one.
+    command: `pnpm exec vite examples/e2e --host 127.0.0.1 --port ${PORT} --strictPort`,
     cwd: ROOT,
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
