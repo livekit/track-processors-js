@@ -29,6 +29,8 @@ const counts = {
 };
 
 const liveWebgl = new Set<WeakRef<object>>();
+/** getContext() returns a canvas's existing context on every later call, so each is counted once. */
+const countedWebgl = new WeakSet<object>();
 const liveWorkers = new Set<Worker>();
 const liveAudioContexts = new Set<AudioContext>();
 const liveTracks = new Set<WeakRef<MediaStreamTrack>>();
@@ -100,7 +102,9 @@ export function installCounters() {
     const original = proto.getContext;
     proto.getContext = function patched(this: any, kind: string, ...rest: unknown[]) {
       const context = original.call(this, kind, ...rest);
-      if (context && (kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl')) {
+      const isWebgl = kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl';
+      if (context && isWebgl && !countedWebgl.has(context)) {
+        countedWebgl.add(context);
         counts.webglCreated += 1;
         if (kind === 'webgl2') counts.webgl2 += 1;
         else counts.webgl1 += 1;

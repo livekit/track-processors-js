@@ -320,6 +320,13 @@ export interface StartVideoOptions {
   processorAtCapture?: boolean;
 }
 
+/** The effect options `updateTransformerOptions` forwards to the transformer. */
+export interface TransformerOptionUpdate {
+  blurRadius?: number;
+  imagePath?: string;
+  backgroundDisabled?: boolean;
+}
+
 export interface MediaControl {
   startVideo(opts?: StartVideoOptions): Promise<TrackInfo>;
   stopVideo(): Promise<void>;
@@ -332,6 +339,8 @@ export interface MediaControl {
   switchMode(mode: ProcessorMode): Promise<TrackInfo | null>;
   setBackgroundImage(url: string): Promise<TrackInfo | null>;
   setBlurRadius(radius: number): Promise<TrackInfo | null>;
+  updateTransformerOptions(opts: TransformerOptionUpdate): Promise<TrackInfo | null>;
+  replaceVideoProcessor(mode: ProcessorMode): Promise<TrackInfo | null>;
 
   setAudioProcessorEnabled(enabled: boolean): Promise<TrackInfo | null>;
   setGain(value: number): void;

@@ -42,6 +42,8 @@ export const VIRTUAL_BACKGROUND = {
   TOLERANCE: 60,
   /** Fraction of background-region pixels that must match. Observed 0.994. */
   MATCH_RATIO_MIN: 0.9,
+  /** And at most this fraction once the image is gone. */
+  ABSENT_RATIO_MAX: 0.1,
 };
 
 export const GEOMETRY = {
@@ -120,6 +122,27 @@ export const SWITCH = {
   /** Frames to capture on each side of the switch before judging it. */
   MIN_FRAMES_EACH_SIDE: 3,
 };
+
+export const RAPID_SWITCH = {
+  /** Ten mode buttons clicked 200ms apart, ending on blur. */
+  SEQUENCE: [
+    'virtual-background',
+    'background-blur',
+    'virtual-background',
+    'disabled',
+    'virtual-background',
+    'background-blur',
+    'disabled',
+    'background-blur',
+    'virtual-background',
+    'background-blur',
+  ],
+  INTERVAL_MS: 200,
+  /** Delay on the background image's response, longer than the gap between two clicks. */
+  IMAGE_DELAY_MS: 500,
+  /** Time the output has to deliver PERFORMANCE.MIN_FPS worth of frames after the last click. */
+  RECOVERY_MS: 2000,
+} as const;
 
 /** Strings that must never appear in the console. Each one is a filed issue. */
 export const FORBIDDEN_CONSOLE = [
