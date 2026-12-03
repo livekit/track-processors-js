@@ -16,6 +16,7 @@ import type {
   ReportedMode,
   StartVideoOptions,
   TrackInfo,
+  TransformerOptionUpdate,
 } from './types';
 
 /**
@@ -48,7 +49,7 @@ export class Media implements MediaControl {
 
   constructor(
     private config: Config,
-    onFrameProcessed: Parameters<typeof createBackgroundProcessor>[1],
+    private onFrameProcessed: Parameters<typeof createBackgroundProcessor>[1],
   ) {
     this.processor = createBackgroundProcessor(config, onFrameProcessed);
     this.gainProcessor = createGainProcessor(this.gain);
@@ -148,6 +149,29 @@ export class Media implements MediaControl {
     this.config = { ...this.config, blurRadius: radius };
     await this.processor.switchTo({ mode: 'background-blur', blurRadius: radius });
     if (!this.videoProcessorEnabled) await this.setVideoProcessorEnabled(true);
+    this.emit();
+    return this.info('video');
+  }
+
+  /**
+   * Passes options to the transformer as given. `switchTo()` substitutes a default for anything
+   * a mode leaves out, so it cannot carry `blurRadius: 0` or an image together with a radius.
+   */
+  async updateTransformerOptions(opts: TransformerOptionUpdate): Promise<TrackInfo | null> {
+    await this.processor.updateTransformerOptions(opts);
+    this.emit();
+    return this.info('video');
+  }
+
+  /**
+   * Builds a new processor in `mode` and sets it over the running one, which is how an
+   * integration on the single-mode factories changes effect.
+   */
+  async replaceVideoProcessor(mode: ProcessorMode): Promise<TrackInfo | null> {
+    if (!this.videoTrack) throw new Error('No video track. Call startVideo first.');
+    this.processor = createBackgroundProcessor({ ...this.config, mode }, this.onFrameProcessed);
+    await this.videoTrack.setProcessor(this.processor);
+    this.videoProcessorEnabled = true;
     this.emit();
     return this.info('video');
   }
