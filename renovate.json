@@ -1,0 +1,26 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "schedule": ["before 6am on the first day of the month"],
+  "minimumReleaseAge": "2 weeks",
+  "packageRules": [
+    {
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "devDependencies (non-major)"
+    },
+    {
+      "description": "LiveKit packages and actions: update as soon as they are released. The peer range of livekit-client widens, so older majors keep working.",
+      "matchSourceUrls": ["https://github.com/livekit/**"],
+      "groupName": "LiveKit dependencies",
+      "automerge": true,
+      "minimumReleaseAge": null,
+      "schedule": ["at any time"]
+    },
+    {
+      "matchPackageNames": ["typescript"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": "typescript (breaking)"
+    }
+  ]
+}
