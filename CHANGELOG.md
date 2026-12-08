@@ -1,5 +1,11 @@
 # @livekit/track-processors
 
+## 0.9.1
+
+### Patch Changes
+
+- Release the frame ticker's worker URL when worker creation fails. - [#166](https://github.com/livekit/track-processors-js/pull/166) ([@Daniel-Kim-Grata](https://github.com/Daniel-Kim-Grata))
+
 ## 0.9.0
 
 ### Minor Changes
