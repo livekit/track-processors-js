@@ -2,6 +2,37 @@ import { describe, expect, it, vi } from 'vitest';
 import BackgroundTransformer from '../src/transformers/BackgroundTransformer';
 
 describe('BackgroundTransformer lifecycle', () => {
+  it('preserves zero on the first processed frame', async () => {
+    const processor = new BackgroundTransformer({ blurRadius: 10 });
+    const canvas = new OffscreenCanvas(2, 2);
+    canvas.getContext('2d')!.fillRect(0, 0, 2, 2);
+    processor.canvas = canvas;
+    processor.imageSegmenter = {
+      segmentForVideo: vi.fn((_frame, _time, callback) => {
+        callback({ confidenceMasks: [], close: vi.fn() });
+      }),
+    } as unknown as NonNullable<typeof processor.imageSegmenter>;
+    const enqueued: VideoFrame[] = [];
+    const controller = {
+      enqueue: (output: VideoFrame) => enqueued.push(output),
+    } as TransformStreamDefaultController<VideoFrame>;
+    const input = [
+      new VideoFrame(canvas, { timestamp: 0 }),
+      new VideoFrame(canvas, { timestamp: 33333 }),
+    ];
+
+    try {
+      for (const frame of input) {
+        await processor.transform(frame, controller);
+      }
+
+      expect(enqueued.map((frame) => frame.timestamp)).toEqual([0, 0, 33333]);
+    } finally {
+      input.forEach((frame) => frame.close());
+      enqueued.forEach((frame) => frame.close());
+    }
+  });
+
   it('drops the first frame when destroyed while waiting for it to render', async () => {
     const processor = new BackgroundTransformer({ blurRadius: 10 });
     const canvas = new OffscreenCanvas(2, 2);
