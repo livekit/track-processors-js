@@ -1,5 +1,11 @@
 # @livekit/track-processors
 
+## 0.9.2
+
+### Patch Changes
+
+- Keep the original timestamp when processing a background effect on a video frame at time zero. - [#171](https://github.com/livekit/track-processors-js/pull/171) ([@shi1720](https://github.com/shi1720))
+
 ## 0.9.1
 
 ### Patch Changes
