@@ -180,7 +180,6 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
         return;
       }
 
-      const frameTimeMs = Date.now();
       if (!this.canvas) {
         throw TypeError('Canvas needs to be initialized first');
       }
@@ -242,7 +241,7 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
       this.drawFrame(frame);
       if (this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
         const newFrame = new VideoFrame(this.canvas, {
-          timestamp: frame.timestamp || frameTimeMs,
+          timestamp: frame.timestamp,
         });
         controller.enqueue(newFrame);
         const filterTimeMs = performance.now() - filterStartTimeMs;
