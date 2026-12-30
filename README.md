@@ -21,6 +21,8 @@ await videoTrack.setProcessor(processor);
 
 Available modes: `background-blur`, `virtual-background`, and `disabled` (passthrough).
 
+The background is separated by MediaPipe's selfie segmenter by default. Pass a `segmenter` to configure it or to [use another model](processor-docs/video-processors.md#choosing-the-segmentation-model).
+
 See [processor-docs/video-processors.md](processor-docs/video-processors.md) for full usage, browser support checks, and how to avoid visual artifacts when switching modes.
 
 ## Audio processors

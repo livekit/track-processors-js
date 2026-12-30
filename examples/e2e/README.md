@@ -85,16 +85,16 @@ image.
 ## Query parameters
 
 Anything that can change at runtime is a method, not a parameter. These are parameters because
-`segmenterOptions`, `assetPaths` and `maxFps` are read once inside `BackgroundProcessor()` and
+`segmenter` and `maxFps` are read once inside `BackgroundProcessor()` and
 cannot be changed afterwards, or because they must apply before boot. Tests vary them by
 reloading, which matches how a real integration would.
 
 | Param | Default | Effect |
 | --- | --- | --- |
 | `fallback` | `0` | Removes the insertable-streams globals before boot, forcing the canvas path |
-| `delegate` | GPU | `segmenterOptions.delegate` — `CPU` or `GPU` |
+| `delegate` | GPU | The `baseOptions.delegate` of `MediaPipeSegmenter` — `CPU` or `GPU` |
 | `assets` | `cdn` | `local` points wasm and model at self-hosted copies |
-| `wasm` / `model` | CDN | Individual `assetPaths` overrides |
+| `wasm` / `model` | CDN | `tasksVisionFileSet` / `modelAssetPath` of `MediaPipeSegmenter` (modern API only) |
 | `maxfps` | `30` | `ProcessorWrapperOptions.maxFps` |
 | `mask` | `alpha` | `maskBlending` — `alpha` or `binary` (modern API only) |
 | `api` | `modern` | `legacy` routes through the deprecated `BackgroundBlur()` / `VirtualBackground()` |

@@ -51,7 +51,8 @@ function createRenderer(width: number, height: number) {
     frameImage: ImageBitmap,
     maskImage: ImageBitmap,
     maskBlending: MaskBlending = 'binary',
-    alphaIsBackground = false,
+    // MediaPipe's category mask is 1 for the background
+    isBackground = maskBlending === 'binary',
   ) {
     // The transformer sizes the canvas to each frame before handing it to the pipeline.
     canvas.width = frameImage.width;
@@ -68,7 +69,7 @@ function createRenderer(width: number, height: number) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskImage);
     const videoFrame = new VideoFrame(frameImage, { timestamp: 0 });
-    pipeline!.updateMask(maskTexture, maskBlending, alphaIsBackground, videoFrame);
+    pipeline!.updateMask(maskTexture, maskBlending, isBackground, videoFrame);
     gl.deleteTexture(maskTexture);
 
     pipeline!.renderFrame(videoFrame);
@@ -323,6 +324,33 @@ describe('WebGL pipeline', () => {
       renderer.process(person, quarterMask, 'binary');
 
       expectColor(centerPixel(renderer.canvas), personColor);
+    });
+
+    it('cuts a person mask the other way around with binary blending', async () => {
+      using renderer = createRenderer(1280, 720);
+      await renderer.pipeline.setBackgroundImage(scene);
+      renderer.process(person, quarterMask, 'binary', false);
+
+      expectColor(centerPixel(renderer.canvas), sceneColor);
+    });
+
+    // A backend that renders in this context and then hands over no mask leaves it bound
+    it("renders to the canvas with a segmenter's framebuffer left bound", async () => {
+      using renderer = createRenderer(1280, 720);
+      await renderer.pipeline.setBackgroundImage(scene);
+      renderer.process(person, quarterMask, 'binary');
+
+      const gl = renderer.canvas.getContext('webgl2')!;
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      const videoFrame = new VideoFrame(await solid('white'), { timestamp: 0 });
+      renderer.pipeline.renderFrame(videoFrame);
+      videoFrame.close();
+
+      expectColor(centerPixel(renderer.canvas), [255, 255, 255]);
     });
 
     it('blends each mask as the call that handed it over asked', async () => {

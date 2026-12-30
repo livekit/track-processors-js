@@ -81,6 +81,65 @@ const processor = BackgroundProcessor({ mode: 'background-blur', temporalSmoothi
 
 It is off by default. The option is read when the processor is created and cannot be changed with `switchTo`.
 
+### Choosing the segmentation model
+
+The `segmenter` option sets the model that separates the person from the background. The default is MediaPipe's selfie segmenter, on the GPU in the processor's WebGL context, loaded from a CDN. To configure it, for example to host its files yourself, pass a `MediaPipeSegmenter`:
+
+```ts
+import { BackgroundProcessor, MediaPipeSegmenter } from '@livekit/track-processors';
+
+const processor = BackgroundProcessor({
+  mode: 'background-blur',
+  segmenter: new MediaPipeSegmenter({
+    tasksVisionFileSet: '/mediapipe/wasm',
+    modelAssetPath: '/mediapipe/selfie_segmenter.tflite',
+    baseOptions: { delegate: 'GPU' },
+  }),
+});
+```
+
+Give each processor its own segmenter. The option is read when the processor is created and cannot be changed with `switchTo`.
+
+The `assetPaths` and `segmenterOptions` options are deprecated. They still configure the default model, but are ignored when `segmenter` is set. To migrate, pass the two `assetPaths` to `MediaPipeSegmenter` as above, and `segmenterOptions` as its `baseOptions`.
+
+#### Writing your own segmenter
+
+To use another model or runtime, implement `SegmentationBackend`:
+
+```ts
+import { BackgroundProcessor, type SegmentationBackend } from '@livekit/track-processors';
+
+let gl: WebGL2RenderingContext;
+let maskTexture: WebGLTexture;
+
+const segmenter: SegmentationBackend = {
+  async init({ canvas }) {
+    // Load the model. Masks go to the processor in a texture in this canvas's WebGL2 context.
+    gl = canvas.getContext('webgl2') as WebGL2RenderingContext;
+    maskTexture = gl.createTexture()!;
+  },
+  segment(frame, timestampMs, done) {
+    const person = runMyModel(frame); // e.g. a 256×144 Float32Array, 1 for the person
+    gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 256, 144, 0, gl.RED, gl.FLOAT, person);
+    done({ texture: maskTexture });
+  },
+  destroy() {
+    // Release the model. The processor may call `init` again later.
+  },
+};
+
+const processor = BackgroundProcessor({ mode: 'background-blur', segmenter });
+```
+
+- The mask's red channel is the person's opacity: 1 for the person, 0 for the background. For a model that outputs the background instead, call `done({ texture: maskTexture, isBackground: true })`. `maskBlending`, `alphaRange` and `temporalSmoothing` apply to it as they do to the default model's.
+- `done` uses the texture before it returns, so the texture can be reused or released right after. Call `done()` without a mask to keep using the previous one.
+- `done` can be called before `segment` returns or later, for a model that runs asynchronously: `runMyModel(frame).then((person) => done(upload(person)), (error) => done(undefined, error))`. The video waits for it, so always call it, also on failure. The processor never segments two frames at once, and a segmenter slower than the camera lowers the frame rate.
+- The segmenter shares the WebGL2 context with the processor. Restore any state you change other than bindings and the current program, and don't release the context in `destroy`, as some runtimes do on cleanup.
+
 ### Avoiding visual artifacts when toggling
 
 Calling `videoTrack.setProcessor()` / `videoTrack.stopProcessor()` on demand can produce visual artifacts during the switch. A better approach is to initialize the processor in `disabled` mode up front and use `switchTo()` to toggle effects. This avoids artifacts entirely:
@@ -131,4 +190,4 @@ const pipeline = new ProcessorWrapper(new MyCustomTransformer(options));
 
 ### Available base transformers
 
-- **BackgroundTransformer** — Can blur the background, replace it with a virtual background image, or operate in a disabled passthrough state.
+- **BackgroundTransformer** — Can blur the background, replace it with a virtual background image, or operate in a disabled passthrough state. The model that finds the person is [pluggable](#choosing-the-segmentation-model), so using another one doesn't need a new transformer.

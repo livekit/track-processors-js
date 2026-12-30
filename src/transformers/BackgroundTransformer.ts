@@ -1,11 +1,13 @@
-import * as vision from '@mediapipe/tasks-vision';
+import type * as vision from '@mediapipe/tasks-vision';
 import { getLogger, LoggerNames } from '../logger';
-import { dependencies } from '../../package.json';
+import { MediaPipeSegmenter, type SegmenterOptions } from '../segmentation/MediaPipeSegmenter';
+import type { SegmentationBackend } from '../segmentation/types';
+import { errorWithCause } from '../utils';
 import VideoTransformer from './VideoTransformer';
 import { type AlphaRange, DEFAULT_ALPHA_RANGE, type MaskBlending } from '../webgl/index';
 import { TrackTransformerDestroyOptions, VideoTransformerInitOptions } from './types';
 
-export type SegmenterOptions = Partial<vision.ImageSegmenterOptions['baseOptions']>;
+export type { SegmenterOptions };
 
 export interface FrameProcessingStats {
   processingTimeMs: number;
@@ -28,19 +30,24 @@ export type UpdatableBackgroundOptions = {
  * are read when the transformer starts, so changing them needs a new transformer.
  */
 export type BackgroundOptions = UpdatableBackgroundOptions & {
+  /**
+   * The segmentation model and runtime. Pass a {@link MediaPipeSegmenter} to configure the default
+   * one, or your own {@link SegmentationBackend} to use another. Give each processor its own.
+   */
+  segmenter?: SegmentationBackend;
+  /**
+   * @deprecated Pass `segmenter: new MediaPipeSegmenter({ baseOptions })`. Ignored when
+   * `segmenter` is set.
+   */
   segmenterOptions?: SegmenterOptions;
+  /**
+   * @deprecated Pass `segmenter: new MediaPipeSegmenter({ tasksVisionFileSet, modelAssetPath })`.
+   * Ignored when `segmenter` is set.
+   */
   assetPaths?: { tasksVisionFileSet?: string; modelAssetPath?: string };
   maskBlending?: MaskBlending;
   temporalSmoothing?: boolean;
 };
-
-/**
- * `cause` is assigned rather than passed to the constructor, because browsers without support for
- * the `cause` option ignore it.
- */
-function errorWithCause(message: string, cause: unknown) {
-  return Object.assign(new Error(message), { cause });
-}
 
 export default class BackgroundProcessor extends VideoTransformer<BackgroundOptions> {
   static get isSupported() {
@@ -52,9 +59,33 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
     );
   }
 
-  imageSegmenter?: vision.ImageSegmenter;
+  /** The running segmentation backend, set once it is initialized. */
+  segmenter?: SegmentationBackend;
 
-  segmentationResults: vision.ImageSegmenterResult | undefined;
+  /**
+   * The MediaPipe segmenter, when the backend is a {@link MediaPipeSegmenter}. Setting it has no
+   * effect with another backend, and `init` replaces it.
+   * @deprecated Use `segmenter`.
+   */
+  get imageSegmenter(): vision.ImageSegmenter | undefined {
+    return this.segmenter instanceof MediaPipeSegmenter ? this.segmenter.imageSegmenter : undefined;
+  }
+
+  set imageSegmenter(imageSegmenter: vision.ImageSegmenter | undefined) {
+    // A subclass can set this instead of calling init
+    this.segmenter ??= new MediaPipeSegmenter();
+    if (this.segmenter instanceof MediaPipeSegmenter) {
+      this.segmenter.imageSegmenter = imageSegmenter;
+    }
+  }
+
+  /**
+   * The last MediaPipe result, when the backend is a {@link MediaPipeSegmenter}.
+   * @deprecated The result is closed by the time it can be read.
+   */
+  get segmentationResults(): vision.ImageSegmenterResult | undefined {
+    return this.segmenter instanceof MediaPipeSegmenter ? this.segmenter.lastResult : undefined;
+  }
 
   backgroundImageAndPath: { imageData: ImageBitmap, path: string } | null = null;
 
@@ -65,6 +96,9 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
   isFirstFrame = true;
 
   private maskBlending: MaskBlending = 'alpha';
+
+  /** Set while an asynchronous backend is segmenting a frame. */
+  private pendingSegmentation?: Promise<void>;
 
   private log = getLogger(LoggerNames.ProcessorWrapper);
 
@@ -81,35 +115,18 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
 
     await super.init({ outputCanvas, inputElement: inputVideo });
 
-    const fileSet = await vision.FilesetResolver.forVisionTasks(
-      this.options.assetPaths?.tasksVisionFileSet ??
-        `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${dependencies['@mediapipe/tasks-vision']}/wasm`,
-    );
-
-    // Fixed for the segmenter's lifetime, as it decides which mask the segmenter outputs
+    // Fixed until the next init, as the segmenter may choose its output by it
     this.maskBlending = this.options.maskBlending ?? 'alpha';
 
-    this.imageSegmenter = await vision.ImageSegmenter.createFromOptions(fileSet, {
-      baseOptions: {
-        modelAssetPath:
-          this.options.assetPaths?.modelAssetPath ??
-          'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
-        delegate: 'GPU',
-        ...this.options.segmenterOptions,
-      },
-      canvas: this.canvas,
-      runningMode: 'VIDEO',
-      outputCategoryMask: this.maskBlending === 'binary',
-      outputConfidenceMasks: this.maskBlending === 'alpha',
-    }).catch((err) => {
-      // MediaPipe loads its wasm loader through a <script> tag and rejects with that tag's error
-      // Event, which has no message. The script's URL is the only thing identifying the failure.
-      if (err instanceof Event) {
-        const src = err.target instanceof HTMLScriptElement ? err.target.src : 'unknown URL';
-        throw errorWithCause(`Failed to load the MediaPipe tasks-vision fileset from ${src}`, err);
-      }
-      throw err;
-    });
+    const segmenter =
+      this.options.segmenter ??
+      new MediaPipeSegmenter({
+        tasksVisionFileSet: this.options.assetPaths?.tasksVisionFileSet,
+        modelAssetPath: this.options.assetPaths?.modelAssetPath,
+        baseOptions: this.options.segmenterOptions,
+      });
+    await segmenter.init({ canvas: this.canvas!, maskBlending: this.maskBlending });
+    this.segmenter = segmenter;
 
     // Skip loading the image here if update already loaded the image below
     if (this.options?.imagePath) {
@@ -129,9 +146,11 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
     // The segmenter renders into the canvas's WebGL context, which super.destroy() releases,
     // so it is closed first. Disabling first passes frames that arrive during the close through.
     this.isDisabled = true;
-    const segmenter = this.imageSegmenter;
-    this.imageSegmenter = undefined;
-    await segmenter?.close();
+    const segmenter = this.segmenter;
+    this.segmenter = undefined;
+    // A failure is logged by the transform() call that is waiting for it
+    await this.pendingSegmentation?.catch(() => {});
+    await segmenter?.destroy();
     await super.destroy();
     this.backgroundImageAndPath = null;
 
@@ -180,6 +199,12 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
         return;
       }
 
+      // The canvas.captureStream() fallback doesn't wait for a frame before passing the next one.
+      // Frames that arrive while the backend is busy are dropped.
+      if (this.pendingSegmentation) {
+        return;
+      }
+
       if (!this.canvas) {
         throw TypeError('Canvas needs to be initialized first');
       }
@@ -207,35 +232,33 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
           });
         }
       }
-      if (this.isDisabled || !this.imageSegmenter) {
+      // Checked again, as several frames can have waited for the first one to render
+      if (this.isDisabled || !this.segmenter || this.pendingSegmentation) {
         return;
       }
       this.isFirstFrame = false;
 
       const filterStartTimeMs = performance.now();
 
-      const segmentationPromise = new Promise<void>((resolve, reject) => {
-        try {
-          let segmentationStartTimeMs = performance.now();
-          // NOTE: this.imageSegmenter?.segmentForVideo is synchronous, and blocks the event loop
-          // for tens to ~100 ms! The promise wrapper is just used to flatten out the call hierarchy.
-          this.imageSegmenter?.segmentForVideo(frame, segmentationStartTimeMs, (result) => {
-            this.segmentationTimeMs = performance.now() - segmentationStartTimeMs;
-            this.segmentationResults = result;
-            if (this.maskBlending === 'alpha') {
-              const masks = result.confidenceMasks;
-              // Several masks are one per category, the background first.
-              this.updateMask(frame, masks?.[0], (masks?.length ?? 0) > 1);
-            } else {
-              this.updateMask(frame, result.categoryMask);
-            }
-            result.close();
-            resolve();
-          });
-        } catch (e) {
-          reject(e);
+      const segmenter = this.segmenter;
+      try {
+        const segmentation = this.segmentFrame(segmenter, frame);
+        // Awaited only if the backend isn't done yet, so that with a synchronous one the frame is
+        // composited in the same task.
+        if (segmentation) {
+          this.pendingSegmentation = segmentation;
+          await segmentation;
         }
-      });
+      } catch (e) {
+        // The frame is still composited, with the previous mask, so that the video keeps flowing.
+        this.log.error('Error while processing frame: ', e);
+      } finally {
+        this.pendingSegmentation = undefined;
+      }
+      // The transformer was destroyed while the backend was working
+      if (this.segmenter !== segmenter) {
+        return;
+      }
 
       // NOTE: `this.drawFrame` is synchronous, and could take tens of ms to run!
       this.drawFrame(frame);
@@ -254,7 +277,6 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
       } else {
         controller.enqueue(frame);
       }
-      await segmentationPromise;
     } catch (e) {
       this.log.error('Error while processing frame: ', e);
     } finally {
@@ -286,12 +308,40 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
     this.gl?.renderFrame(frame);
   }
 
-  private async updateMask(
+  /**
+   * Segments a frame and passes its mask on to the compositor. Returns undefined if that is
+   * already done, and otherwise a promise for it.
+   */
+  private segmentFrame(
+    segmenter: SegmentationBackend,
     frame: VideoFrame,
-    mask: vision.MPMask | undefined,
-    alphaIsBackground = false,
-  ) {
-    if (!mask) return;
-    this.gl?.updateMask(mask.getAsWebGLTexture(), this.maskBlending, alphaIsBackground, frame);
+  ): Promise<void> | undefined {
+    const startTimeMs = performance.now();
+    let isCalled = false;
+    let isDone = false;
+    const segmentation = new Promise<void>((resolve, reject) => {
+      segmenter.segment(frame, startTimeMs, (mask, error) => {
+        if (isCalled) {
+          return;
+        }
+        isCalled = true;
+        if (error !== undefined) {
+          reject(error);
+          return;
+        }
+        this.segmentationTimeMs = performance.now() - startTimeMs;
+        try {
+          // The texture may only be valid during this call, so it can't be left to the promise
+          if (mask) {
+            this.gl?.updateMask(mask.texture, this.maskBlending, mask.isBackground ?? false, frame);
+          }
+          isDone = true;
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+    return isDone ? undefined : segmentation;
   }
 }
