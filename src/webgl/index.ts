@@ -23,10 +23,10 @@ const log = getLogger(LoggerNames.WebGl);
 
 /**
  * How a segmentation mask is blended into the frame.
- * - `binary`: the mask is 1 for the background and 0 for the person. It is feathered and cut at
- *   0.5, so every pixel away from the edge is fully the frame or fully the background.
- * - `alpha`: the mask is the person's opacity, 1 for the person and 0 for the background. It is
- *   lightly feathered and the frame is blended over the background by that value.
+ * - `binary`: the mask is feathered and cut at 0.5, so every pixel away from the edge is fully the
+ *   frame or fully the background.
+ * - `alpha`: the mask is the person's opacity. It is lightly feathered and the frame is blended
+ *   over the background by that value.
  */
 export type MaskBlending = 'binary' | 'alpha';
 
@@ -46,12 +46,12 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
   let blurRadius: number | null = null;
   let maskBlurRadius: number | null = 8;
   let alphaRange = DEFAULT_ALPHA_RANGE;
-  // The segmenter scales its mask up to the frame in blocks, which leaves steps along the edge.
+  // MediaPipe scales its mask up to the frame in blocks, which leaves steps along the edge.
   // An alpha mask is blurred just enough to round them off: its values stay the blend opacity,
   // so a wider blur would show as a halo around the person.
   const alphaMaskBlurRadius = 4;
   const downsampleFactor = 4;
-  // The segmentation mask is at most a few hundred pixels across, so feathering it at
+  // Segmentation models output masks at most a few hundred pixels across, so feathering them at
   // full frame size only multiplies the box-blur cost. The mask buffers are kept near
   // this longest edge and the composite upsamples them with LINEAR filtering.
   const maskBufferTargetEdge = 640;
@@ -265,6 +265,8 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
     }
 
     // Render the final composite
+    // The segmenter renders into this context too and can leave its own framebuffer bound
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     gl.clearColor(1.0, 1.0, 1.0, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -351,14 +353,14 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
 
   /**
    * Takes the segmenter's latest mask.
-   * @param alphaIsBackground for `alpha` blending, the mask is the background's opacity rather
-   *   than the person's
+   * @param isBackground the mask is 1 for the background and 0 for the person, rather than the
+   *   other way around. Defaults to true for `binary` blending and false for `alpha`.
    * @param frame the frame the mask was segmented from, which temporal smoothing needs
    */
   function updateMask(
     mask: WebGLTexture,
     blending: MaskBlending,
-    alphaIsBackground = false,
+    isBackground = blending === 'binary',
     frame?: VideoFrame,
   ) {
     // Same guard as renderFrame: cleanup() empties the arrays, a late segmentation callback must not touch them.
@@ -375,7 +377,7 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
       smoothing &&
       hasMaskHistory &&
       finalMaskBlending[readMaskIndex] === blending &&
-      finalMaskIsBackground[readMaskIndex] === alphaIsBackground;
+      finalMaskIsBackground[readMaskIndex] === isBackground;
 
     // Use the existing applyBlur function to apply the first blur pass
     // The second blur pass writes the final mask, or blurredMaskTexture for temporal smoothing to blend
@@ -431,7 +433,7 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
     }
     hasMaskHistory = smoothing;
     finalMaskBlending[writeMaskIndex] = blending;
-    finalMaskIsBackground[writeMaskIndex] = alphaIsBackground;
+    finalMaskIsBackground[writeMaskIndex] = isBackground;
 
     // Swap indices for the next frame
     readMaskIndex = writeMaskIndex;
@@ -491,7 +493,7 @@ export const setupWebGL = (canvas: OffscreenCanvas | HTMLCanvasElement) => {
    *
    * Kept apart from cleanup() because a lost context stays bound to its canvas: getContext()
    * on the same canvas returns it again, so this is only for a canvas that will not be reused.
-   * Anything else rendering into the context (the MediaPipe segmenter shares it) must be
+   * Anything else rendering into the context (the segmenter shares it) must be
    * closed first. Without WEBGL_lose_context the context is left to GC.
    */
   function releaseContext() {

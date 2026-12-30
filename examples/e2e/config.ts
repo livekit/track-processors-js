@@ -2,7 +2,7 @@ import type { BackdropKind, CameraClock, Config, MotionKind, ProcessorMode } fro
 
 /**
  * Query parameters are used for anything that cannot be changed after construction —
- * `segmenterOptions`, `assetPaths`, `maskBlending` and `maxFps` are all read once inside `BackgroundProcessor()`
+ * `segmenter`, `maskBlending` and `maxFps` are all read once inside `BackgroundProcessor()`
  * — plus anything that has to apply before boot, like removing the insertable-streams globals.
  * Everything else is a method on the harness.
  */

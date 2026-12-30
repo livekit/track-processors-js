@@ -24,7 +24,12 @@ import {
   facingModeFromLocalTrack,
   setLogLevel,
 } from 'livekit-client';
-import { BackgroundProcessor, BackgroundProcessorOptions, GainAudioProcessor } from '../../src';
+import {
+  BackgroundProcessor,
+  BackgroundProcessorOptions,
+  GainAudioProcessor,
+  MediaPipeSegmenter,
+} from '../../src';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -35,7 +40,11 @@ const state = {
   defaultDevices: new Map<MediaDeviceKind, string>(),
   bitrateInterval: undefined as any,
   isBackgroundProcessorEnabled: false,
-  backgroundProcessor: BackgroundProcessor({ mode: 'background-blur', blurRadius: BLUR_RADIUS }),
+  backgroundProcessor: BackgroundProcessor({
+    mode: 'background-blur',
+    blurRadius: BLUR_RADIUS,
+    segmenter: new MediaPipeSegmenter(),
+  }),
   isAudioProcessorEnabled: false,
   gainProcessor: new GainAudioProcessor({ gainValue: 1.0 }),
 };

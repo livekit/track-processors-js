@@ -35,14 +35,15 @@ export const compositeFragmentShader = glsl`#version 300 es
         }
         fragColor = mix(bgTex, vec4(frameTex.rgb, 1.0), alpha);
       } else {
-        // The mask is a feathered binary mask, 1 for the background.
+        // A feathered binary mask, cut where it crosses 0.5.
+        float background = maskIsBackground ? maskVal : 1.0 - maskVal;
         // Compute screen-space gradient to detect edge sharpness
         float grad = length(vec2(dFdx(maskVal), dFdy(maskVal)));
 
         float edgeSoftness = 2.0; // higher = softer
 
         // Create a smooth edge around binary transition
-        float smoothAlpha = smoothstep(0.5 - grad * edgeSoftness, 0.5 + grad * edgeSoftness, maskVal);
+        float smoothAlpha = smoothstep(0.5 - grad * edgeSoftness, 0.5 + grad * edgeSoftness, background);
 
         // Optional: preserve frame alpha, or override as fully opaque
         vec4 blended = mix(bgTex, vec4(frameTex.rgb, 1.0), 1.0 - smoothAlpha);

@@ -32,3 +32,11 @@ export function createCanvas(width: number, height: number) {
   canvas.height = height;
   return canvas;
 }
+
+/**
+ * `cause` is assigned rather than passed to the constructor, because browsers without support for
+ * the `cause` option ignore it.
+ */
+export function errorWithCause(message: string, cause: unknown) {
+  return Object.assign(new Error(message), { cause });
+}

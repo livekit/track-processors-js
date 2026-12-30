@@ -22,6 +22,7 @@ export {
   type ProcessorWrapperOptions,
 };
 export * from './logger';
+export * from './segmentation';
 
 const DEFAULT_BLUR_RADIUS = 10;
 
@@ -58,7 +59,20 @@ export type SwitchBackgroundProcessorOptions =
 | SwitchBackgroundProcessorVirtualBackgroundOptions
 
 type BackgroundProcessorCommonOptions = ProcessorWrapperOptions & {
+  /**
+   * The segmentation model and runtime. Pass a {@link MediaPipeSegmenter} to configure the default
+   * one, or your own {@link SegmentationBackend} to use another. Give each processor its own.
+   */
+  segmenter?: BackgroundOptions['segmenter'];
+  /**
+   * @deprecated Pass `segmenter: new MediaPipeSegmenter({ baseOptions })`. Ignored when
+   * `segmenter` is set.
+   */
   segmenterOptions?: SegmenterOptions;
+  /**
+   * @deprecated Pass `segmenter: new MediaPipeSegmenter({ tasksVisionFileSet, modelAssetPath })`.
+   * Ignored when `segmenter` is set.
+   */
   assetPaths?: { tasksVisionFileSet?: string; modelAssetPath?: string };
   maskBlending?: MaskBlending;
   temporalSmoothing?: boolean;
@@ -135,9 +149,15 @@ export class BackgroundProcessorWrapper extends ProcessorWrapper<BackgroundOptio
  * camTrack.setProcessor(processor);
  *
  * // Change to background image:
- * processor.switchToVirtualBackground('path/to/image.png');
+ * await processor.switchTo({ mode: 'virtual-background', imagePath: 'path/to/image.png' });
  * // Change back to background blur:
- * processor.switchToBackgroundBlur(10);
+ * await processor.switchTo({ mode: 'background-blur', blurRadius: 10 });
+ *
+ * // Configure the segmentation model, or pass your own SegmentationBackend:
+ * const selfHosted = BackgroundProcessor({
+ *   mode: 'background-blur',
+ *   segmenter: new MediaPipeSegmenter({ modelAssetPath: '/selfie_segmenter.tflite' }),
+ * });
  */
 export const BackgroundProcessor = (
   options: BackgroundProcessorOptions,
@@ -164,6 +184,7 @@ export const BackgroundProcessor = (
         // eslint-disable-next-line no-unused-vars
         mode,
         blurRadius = DEFAULT_BLUR_RADIUS,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -176,6 +197,7 @@ export const BackgroundProcessor = (
       processorOpts = rest;
       transformer = new BackgroundTransformer({
         blurRadius,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -191,6 +213,7 @@ export const BackgroundProcessor = (
         // eslint-disable-next-line no-unused-vars
         mode,
         imagePath,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -203,6 +226,7 @@ export const BackgroundProcessor = (
       processorOpts = rest;
       transformer = new BackgroundTransformer({
         imagePath,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -215,6 +239,7 @@ export const BackgroundProcessor = (
 
     case 'disabled': {
       const {
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -227,6 +252,7 @@ export const BackgroundProcessor = (
       processorOpts = rest;
       transformer = new BackgroundTransformer({
         backgroundDisabled: true,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -241,6 +267,7 @@ export const BackgroundProcessor = (
       const {
         blurRadius,
         imagePath,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
@@ -254,6 +281,7 @@ export const BackgroundProcessor = (
       transformer = new BackgroundTransformer({
         blurRadius,
         imagePath,
+        segmenter,
         segmenterOptions,
         assetPaths,
         maskBlending,
