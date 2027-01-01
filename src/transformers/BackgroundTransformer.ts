@@ -81,48 +81,60 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
 
     await super.init({ outputCanvas, inputElement: inputVideo });
 
-    const fileSet = await vision.FilesetResolver.forVisionTasks(
-      this.options.assetPaths?.tasksVisionFileSet ??
-        `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${dependencies['@mediapipe/tasks-vision']}/wasm`,
-    );
+    try {
+      const fileSet = await vision.FilesetResolver.forVisionTasks(
+        this.options.assetPaths?.tasksVisionFileSet ??
+          `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${dependencies['@mediapipe/tasks-vision']}/wasm`,
+      );
 
-    // Fixed for the segmenter's lifetime, as it decides which mask the segmenter outputs
-    this.maskBlending = this.options.maskBlending ?? 'alpha';
+      // Fixed for the segmenter's lifetime, as it decides which mask the segmenter outputs
+      this.maskBlending = this.options.maskBlending ?? 'alpha';
 
-    this.imageSegmenter = await vision.ImageSegmenter.createFromOptions(fileSet, {
-      baseOptions: {
-        modelAssetPath:
-          this.options.assetPaths?.modelAssetPath ??
-          'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
-        delegate: 'GPU',
-        ...this.options.segmenterOptions,
-      },
-      canvas: this.canvas,
-      runningMode: 'VIDEO',
-      outputCategoryMask: this.maskBlending === 'binary',
-      outputConfidenceMasks: this.maskBlending === 'alpha',
-    }).catch((err) => {
-      // MediaPipe loads its wasm loader through a <script> tag and rejects with that tag's error
-      // Event, which has no message. The script's URL is the only thing identifying the failure.
-      if (err instanceof Event) {
-        const src = err.target instanceof HTMLScriptElement ? err.target.src : 'unknown URL';
-        throw errorWithCause(`Failed to load the MediaPipe tasks-vision fileset from ${src}`, err);
+      this.imageSegmenter = await vision.ImageSegmenter.createFromOptions(fileSet, {
+        baseOptions: {
+          modelAssetPath:
+            this.options.assetPaths?.modelAssetPath ??
+            'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+          delegate: 'GPU',
+          ...this.options.segmenterOptions,
+        },
+        canvas: this.canvas,
+        runningMode: 'VIDEO',
+        outputCategoryMask: this.maskBlending === 'binary',
+        outputConfidenceMasks: this.maskBlending === 'alpha',
+      }).catch((err) => {
+        // MediaPipe loads its wasm loader through a <script> tag and rejects with that tag's error
+        // Event, which has no message. The script's URL is the only thing identifying the failure.
+        if (err instanceof Event) {
+          const src = err.target instanceof HTMLScriptElement ? err.target.src : 'unknown URL';
+          throw errorWithCause(
+            `Failed to load the MediaPipe tasks-vision fileset from ${src}`,
+            err,
+          );
+        }
+        throw err;
+      });
+
+      // Skip loading the image here if update already loaded the image below
+      if (this.options?.imagePath) {
+        await this.loadAndSetBackground(this.options.imagePath).catch((err) =>
+          this.log.error('Error while loading processor background image: ', err),
+        );
+      }
+      if (typeof this.options.blurRadius === 'number') {
+        this.gl?.setBlurRadius(this.options.blurRadius);
+      }
+      this.gl?.setBackgroundDisabled(this.options.backgroundDisabled ?? false);
+      this.gl?.setAlphaRange(this.options.alphaRange ?? DEFAULT_ALPHA_RANGE);
+      this.gl?.setTemporalSmoothing(this.options.temporalSmoothing ?? false);
+    } catch (err) {
+      try {
+        await this.destroy();
+      } catch (cleanupErr) {
+        this.log.error('Error while cleaning up failed BackgroundTransformer init: ', cleanupErr);
       }
       throw err;
-    });
-
-    // Skip loading the image here if update already loaded the image below
-    if (this.options?.imagePath) {
-      await this.loadAndSetBackground(this.options.imagePath).catch((err) =>
-        this.log.error('Error while loading processor background image: ', err),
-      );
     }
-    if (typeof this.options.blurRadius === 'number') {
-      this.gl?.setBlurRadius(this.options.blurRadius);
-    }
-    this.gl?.setBackgroundDisabled(this.options.backgroundDisabled ?? false);
-    this.gl?.setAlphaRange(this.options.alphaRange ?? DEFAULT_ALPHA_RANGE);
-    this.gl?.setTemporalSmoothing(this.options.temporalSmoothing ?? false);
   }
 
   async destroy(options?: TrackTransformerDestroyOptions) {
@@ -131,12 +143,15 @@ export default class BackgroundProcessor extends VideoTransformer<BackgroundOpti
     this.isDisabled = true;
     const segmenter = this.imageSegmenter;
     this.imageSegmenter = undefined;
-    await segmenter?.close();
-    await super.destroy();
-    this.backgroundImageAndPath = null;
+    try {
+      await segmenter?.close();
+    } finally {
+      await super.destroy();
+      this.backgroundImageAndPath = null;
 
-    if (!options?.willProcessorRestart) {
-      this.isFirstFrame = true;
+      if (!options?.willProcessorRestart) {
+        this.isFirstFrame = true;
+      }
     }
   }
 

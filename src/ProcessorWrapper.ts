@@ -89,6 +89,16 @@ export default class ProcessorWrapper<
 
   private lifecycleState: ProcessorWrapperLifecycleState = 'idle';
 
+  private lifecycleSeq = 0;
+
+  private initPromise?: Promise<void>;
+
+  private pendingDestroyOptions?: TrackTransformerDestroyOptions;
+
+  private destroyPromise?: Promise<void>;
+
+  private cleanupPromise?: Promise<void>;
+
   constructor(
     transformer: Transformer,
     name: string,
@@ -103,10 +113,13 @@ export default class ProcessorWrapper<
     }
   }
 
-  private async setup(opts: ProcessorOptions<Track.Kind>) {
+  private async setup(opts: ProcessorOptions<Track.Kind>, opSeq: number) {
     this.source = opts.track as MediaStreamVideoTrack;
 
     const { width, height } = await waitForTrackResolution(this.source);
+    if (this.pendingDestroyOptions || this.lifecycleSeq !== opSeq) {
+      return;
+    }
     this.sourceDummy = opts.element;
 
     if (!(this.sourceDummy instanceof HTMLVideoElement)) {
@@ -155,24 +168,84 @@ export default class ProcessorWrapper<
 
   async init(opts: ProcessorOptions<Track.Kind>): Promise<void> {
     this.log.debug('Init called');
+    const opSeq = ++this.lifecycleSeq;
+    await this.initInternal(opts, opSeq, { willProcessorRestart: false });
+  }
+
+  private async initInternal(
+    opts: ProcessorOptions<Track.Kind>,
+    opSeq: number,
+    teardownOptions: TrackTransformerDestroyOptions,
+  ): Promise<void> {
+    while (this.lifecycleState !== 'idle' && this.lifecycleState !== 'destroyed') {
+      if (this.lifecycleSeq !== opSeq) {
+        return;
+      }
+      if (this.lifecycleState === 'destroying') {
+        await (this.destroyPromise ?? this.initPromise)?.catch(() => undefined);
+      } else {
+        await this.destroyInternal(teardownOptions);
+      }
+    }
+
+    if (this.lifecycleSeq !== opSeq) {
+      return;
+    }
+
     this.lifecycleState = 'initializing';
-    await this.setup(opts);
+    this.pendingDestroyOptions = undefined;
 
-    if (!this.canvas) {
-      throw new TypeError('Expected canvas to be defined after setup');
+    let transformerInitStarted = false;
+    const initTask = (async () => {
+      let initError: unknown;
+      let hasInitError = false;
+
+      try {
+        await this.setup(opts, opSeq);
+
+        if (!this.pendingDestroyOptions && this.lifecycleSeq === opSeq) {
+          if (!this.canvas) {
+            throw new TypeError('Expected canvas to be defined after setup');
+          }
+
+          transformerInitStarted = true;
+          await this.transformer.init({
+            outputCanvas: this.canvas,
+            inputElement: this.sourceDummy as HTMLVideoElement,
+          });
+        }
+
+        if (!this.pendingDestroyOptions && this.lifecycleSeq === opSeq) {
+          if (this.useStreamFallback) {
+            this.initFallbackPath();
+          } else {
+            this.initStreamProcessorPath();
+          }
+          this.lifecycleState = 'running';
+          return;
+        }
+      } catch (err) {
+        hasInitError = true;
+        initError = err;
+      }
+
+      const destroyOptions = this.pendingDestroyOptions ?? { willProcessorRestart: false };
+      this.pendingDestroyOptions = undefined;
+      await this.teardown(destroyOptions, transformerInitStarted);
+
+      if (hasInitError) {
+        throw initError;
+      }
+    })();
+
+    this.initPromise = initTask;
+    try {
+      await initTask;
+    } finally {
+      if (this.initPromise === initTask) {
+        this.initPromise = undefined;
+      }
     }
-
-    await this.transformer.init({
-      outputCanvas: this.canvas,
-      inputElement: this.sourceDummy as HTMLVideoElement,
-    });
-
-    if (this.useStreamFallback) {
-      this.initFallbackPath();
-    } else {
-      this.initStreamProcessorPath();
-    }
-    this.lifecycleState = 'running';
   }
 
   private initStreamProcessorPath() {
@@ -182,15 +255,24 @@ export default class ProcessorWrapper<
       );
     }
 
+    const trackGenerator = this.trackGenerator;
     const readableStream = this.processor.readable;
     const pipedStream = readableStream.pipeThrough(this.transformer!.transformer!);
 
     pipedStream
-      .pipeTo(this.trackGenerator.writable)
+      .pipeTo(trackGenerator.writable)
       // if stream finishes, the media to process is exhausted
-      .then(() => this.handleMediaExhausted())
+      .then(() => {
+        if (this.trackGenerator !== trackGenerator) {
+          return;
+        }
+        this.handleMediaExhausted();
+      })
       // destroy processor if stream errors - unless it's an abort error
       .catch((e) => {
+        if (this.trackGenerator !== trackGenerator || this.lifecycleState !== 'running') {
+          return;
+        }
         if (e instanceof DOMException && e.name === 'AbortError') {
           this.log.log('stream processor path aborted');
         } else if (e instanceof DOMException && e.name === 'InvalidStateError' && e.message === 'Stream closed') {
@@ -202,7 +284,7 @@ export default class ProcessorWrapper<
         }
       });
 
-    this.processedTrack = this.trackGenerator as MediaStreamVideoTrack;
+    this.processedTrack = trackGenerator as MediaStreamVideoTrack;
   }
 
   private initFallbackPath() {
@@ -222,26 +304,30 @@ export default class ProcessorWrapper<
 
       const controller = {
         enqueue: (processedFrame: VideoFrame) => {
-          if (this.renderContext && this.displayCanvas) {
-            // Follow the video element, not the frame: both track rotation, but on iOS frames keep the
-            // unrotated sensor size (640x480 for a 480x640 track) and the published track must match the track.
-            const { videoWidth, videoHeight } = this.sourceDummy as HTMLVideoElement;
-            if (
-              videoWidth &&
-              videoHeight &&
-              (this.displayCanvas.width !== videoWidth || this.displayCanvas.height !== videoHeight)
-            ) {
-              this.displayCanvas.width = videoWidth;
-              this.displayCanvas.height = videoHeight;
+          try {
+            if (this.renderContext && this.displayCanvas) {
+              // Follow the video element, not the frame: both track rotation, but on iOS frames keep the
+              // unrotated sensor size (640x480 for a 480x640 track) and the published track must match the track.
+              const { videoWidth, videoHeight } = this.sourceDummy as HTMLVideoElement;
+              if (
+                videoWidth &&
+                videoHeight &&
+                (this.displayCanvas.width !== videoWidth ||
+                  this.displayCanvas.height !== videoHeight)
+              ) {
+                this.displayCanvas.width = videoWidth;
+                this.displayCanvas.height = videoHeight;
+              }
+              // Draw the processed frame to the visible canvas
+              this.renderContext.drawImage(
+                processedFrame,
+                0,
+                0,
+                this.displayCanvas.width,
+                this.displayCanvas.height,
+              );
             }
-            // Draw the processed frame to the visible canvas
-            this.renderContext.drawImage(
-              processedFrame,
-              0,
-              0,
-              this.displayCanvas.width,
-              this.displayCanvas.height,
-            );
+          } finally {
             processedFrame.close();
           }
         },
@@ -382,8 +468,8 @@ export default class ProcessorWrapper<
 
   async restart(opts: ProcessorOptions<Track.Kind>): Promise<void> {
     this.log.debug('Restart called');
-    await this.destroy({ willProcessorRestart: true });
-    await this.init(opts);
+    const opSeq = ++this.lifecycleSeq;
+    await this.initInternal(opts, opSeq, { willProcessorRestart: true });
   }
 
   async restartTransformer(...options: Parameters<(typeof this.transformer)['restart']>) {
@@ -407,37 +493,124 @@ export default class ProcessorWrapper<
 
   /** Tears down the media stack logic initialized in initStreamProcessorPath / initFallbackPath */
   private async cleanup() {
-    if (this.useStreamFallback) {
-      this.processingEnabled = false;
-      this.frameTicker?.stop();
-      this.frameTicker = undefined;
-      if (this.displayCanvas && this.displayCanvas.parentNode) {
-        this.displayCanvas.parentNode.removeChild(this.displayCanvas);
+    const priorCleanup = this.cleanupPromise;
+    const useFallback = this.useStreamFallback;
+    const displayCanvas = this.displayCanvas;
+    const capturedStream = this.capturedStream;
+    const processor = this.processor;
+    const trackGenerator = this.trackGenerator;
+
+    this.processedTrack = undefined;
+    this.processingEnabled = false;
+    this.frameTicker?.stop();
+    this.frameTicker = undefined;
+    this.frameCallback = undefined;
+    this.displayCanvas = undefined;
+    this.capturedStream = undefined;
+    this.renderContext = undefined;
+    this.processor = undefined;
+    this.trackGenerator = undefined;
+    this.canvas = undefined;
+    this.source = undefined;
+    this.sourceDummy = undefined;
+    this.useStreamFallback = false;
+
+    const cleanupTask = (async () => {
+      if (priorCleanup) {
+        await priorCleanup.catch(() => undefined);
       }
-      this.capturedStream?.getTracks().forEach((track) => track.stop());
-    } else {
-      // NOTE: closing writableControl below terminates the stream in initStreamProcessorPath /
-      // calls the .then(...) which calls this.handleMediaExhausted
-      await this.processor?.writableControl?.close();
-      this.trackGenerator?.stop();
+
+      if (useFallback) {
+        if (displayCanvas && displayCanvas.parentNode) {
+          displayCanvas.parentNode.removeChild(displayCanvas);
+        }
+        capturedStream?.getTracks().forEach((track) => track.stop());
+      } else {
+        try {
+          await processor?.writableControl?.close();
+        } catch (err) {
+          this.log.warn('Error while closing processor writableControl:', err);
+        }
+        if (processor?.readable && !processor.readable.locked) {
+          await processor.readable.cancel().catch(() => undefined);
+        }
+        trackGenerator?.stop();
+      }
+    })();
+
+    this.cleanupPromise = cleanupTask;
+    try {
+      await cleanupTask;
+    } finally {
+      if (this.cleanupPromise === cleanupTask) {
+        this.cleanupPromise = undefined;
+      }
     }
   }
 
-  async destroy(transformerDestroyOptions: TrackTransformerDestroyOptions = { willProcessorRestart: false }) {
-    this.log.debug(`Destroy called - lifecycleState=${this.lifecycleState}, transformerDestroyOptions=${JSON.stringify(transformerDestroyOptions)}`);
-    switch (this.lifecycleState) {
-      case 'running':
-      case 'media-exhausted':
-        this.lifecycleState = 'destroying';
-
+  private async teardown(
+    destroyOptions: TrackTransformerDestroyOptions,
+    destroyTransformer: boolean,
+  ): Promise<void> {
+    this.lifecycleState = 'destroying';
+    try {
+      try {
         await this.cleanup();
+      } catch (err) {
+        this.log.error('Error while cleaning up processor:', err);
+      }
+      if (destroyTransformer) {
+        try {
+          await this.transformer.destroy(destroyOptions);
+        } catch (err) {
+          this.log.error('Error while destroying transformer:', err);
+        }
+      }
+    } finally {
+      this.lifecycleState = 'destroyed';
+    }
+  }
 
-        await this.transformer.destroy(transformerDestroyOptions);
-        this.lifecycleState = 'destroyed';
+  private async destroyInternal(transformerDestroyOptions: TrackTransformerDestroyOptions) {
+    switch (this.lifecycleState) {
+      case 'initializing':
+        if (!this.pendingDestroyOptions || !transformerDestroyOptions.willProcessorRestart) {
+          this.pendingDestroyOptions = transformerDestroyOptions;
+        }
+        await this.initPromise?.catch(() => undefined);
         break;
+
+      case 'destroying':
+        await (this.destroyPromise ?? this.initPromise)?.catch(() => undefined);
+        break;
+
+      case 'running':
+      case 'media-exhausted': {
+        const destroyTask = this.teardown(transformerDestroyOptions, true);
+        this.destroyPromise = destroyTask;
+        try {
+          await destroyTask;
+        } finally {
+          if (this.destroyPromise === destroyTask) {
+            this.destroyPromise = undefined;
+          }
+        }
+        break;
+      }
 
       default:
+        await this.cleanupPromise?.catch(() => undefined);
         break;
     }
+  }
+
+  async destroy(
+    transformerDestroyOptions: TrackTransformerDestroyOptions = { willProcessorRestart: false },
+  ) {
+    this.log.debug(
+      `Destroy called - lifecycleState=${this.lifecycleState}, transformerDestroyOptions=${JSON.stringify(transformerDestroyOptions)}`,
+    );
+    this.lifecycleSeq += 1;
+    await this.destroyInternal(transformerDestroyOptions);
   }
 }
